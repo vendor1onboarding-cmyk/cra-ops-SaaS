@@ -20,6 +20,7 @@ const ICONS: Record<string, string> = {
   "Tech Issues": "⚠️",
   EOD: "🧾",
   "Route Assignment": "🗺️",
+  "Custodian Tracking": "📍",
   "EOD Approvals": "✅",
   "SOA Adjustments": "🧮",
   "Advanced Analytics": "📈",
@@ -56,6 +57,7 @@ const navItems = isAdmin
       { to: "/admin", label: "Admin Dashboard" },
       { to: "/admin/approvals", label: "EOD Approvals" },
       { to: "/admin/route-assignment", label: "Route Assignment" },
+      { to: "/admin/custodian-tracking", label: "Custodian Tracking" },
       { to: "/soa", label: "Statement of Accounts" },
       { to: "/admin/soa-adjustments", label: "SOA Adjustments" },
       { to: "/admin/operations", label: "Admin Operations" },
@@ -122,15 +124,15 @@ const navItems = isAdmin
           </button>
 
           <div className="w-9 h-9 rounded-full bg-accent flex items-center justify-center text-xs font-bold text-primary shadow">
-            ST
+            CT
           </div>
 
           <div>
             <h1 className="text-base font-semibold leading-tight">
-              Sruthi CRA Ops
+              Cash Track Pro
             </h1>
             <p className="text-[11px] opacity-80">
-              Cash Replenishment & Field Support
+              Track, Manage, Deliver
             </p>
           </div>
         </div>
