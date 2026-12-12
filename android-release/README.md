@@ -6,8 +6,8 @@ This folder contains the Bubblewrap/TWA release configuration and repeatable bui
 
 - App name: Cash Track Pro
 - Package ID: `com.cashtrackpro.app`
-- Application URL: `https://sruthi-cra.vercel.app/`
-- Release version: `1.0.0` (`versionCode` 2)
+- Application URL: `https://cra-ops-saas.vercel.app/`
+- Release version: `1.0.1` (`versionCode` 4)
 - Signing alias: `cashtrackpro`
 
 ## Security

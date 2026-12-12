@@ -21,7 +21,7 @@ Write-Host 'Bubblewrap: $(bubblewrap --version)'
 Set-Location $releaseDir
 
 if (-not (Test-Path (Join-Path $releaseDir 'twa-manifest.json'))) {
-  & bubblewrap init --manifest 'https://sruthi-cra.vercel.app/manifest.webmanifest'
+  & bubblewrap init --manifest 'https://cra-ops-saas.vercel.app/manifest.webmanifest'
   if ($LASTEXITCODE -ne 0) { throw 'Bubblewrap initialization failed.' }
 }
 

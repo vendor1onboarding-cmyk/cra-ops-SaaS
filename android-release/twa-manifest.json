@@ -1,6 +1,6 @@
 {
   "packageId": "com.cashtrackpro.app",
-  "host": "sruthi-cra.vercel.app",
+  "host": "cra-ops-saas.vercel.app",
   "name": "Cash Track Pro",
   "launcherName": "CashTrack",
   "display": "standalone",
@@ -13,17 +13,17 @@
   "backgroundColor": "#FFFFFF",
   "enableNotifications": true,
   "startUrl": "/",
-  "iconUrl": "https://sruthi-cra.vercel.app/icons/icon-512.png",
+  "iconUrl": "https://cra-ops-saas.vercel.app/icons/icon-512.png",
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
     "path": "C:\\Users\\retha\\CashTrackProRelease\\cash-track-pro-release.keystore",
     "alias": "cashtrackpro"
   },
-  "appVersionName": "1.0.0",
-  "appVersionCode": 2,
+  "appVersionName": "1.0.1",
+  "appVersionCode": 4,
   "shortcuts": [],
   "generatorApp": "bubblewrap-cli",
-  "webManifestUrl": "https://sruthi-cra.vercel.app/manifest.webmanifest",
+  "webManifestUrl": "https://cra-ops-saas.vercel.app/manifest.webmanifest",
   "fallbackType": "customtabs",
   "features": {
     "locationDelegation": {
@@ -36,7 +36,7 @@
   "enableSiteSettingsShortcut": true,
   "isChromeOSOnly": false,
   "isMetaQuest": false,
-  "fullScopeUrl": "https://sruthi-cra.vercel.app/",
+  "fullScopeUrl": "https://cra-ops-saas.vercel.app/",
   "minSdkVersion": 24,
   "orientation": "portrait",
   "fingerprints": [],
@@ -46,5 +46,5 @@
   "fileHandlers": [],
   "launchHandlerClientMode": "",
   "displayOverride": [],
-  "appVersion": "1.0.0"
+  "appVersion": "1.0.1"
 }
