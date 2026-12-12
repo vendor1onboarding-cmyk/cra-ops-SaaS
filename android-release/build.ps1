@@ -16,8 +16,7 @@ $secrets = Get-Content $secretsPath -Raw | ConvertFrom-Json
 $env:JAVA_HOME = 'C:\Users\retha\scoop\apps\openjdk17\current'
 $env:ANDROID_HOME = 'C:\Users\retha\scoop\apps\android-clt\current'
 
-$bubblewrap = Get-Command bubblewrap -ErrorAction Stop
-Write-Host "Bubblewrap: $($bubblewrap.Source)"
+Write-Host 'Bubblewrap: $(bubblewrap --version)'
 
 Set-Location $releaseDir
 
@@ -48,7 +47,8 @@ $apksigner = Join-Path $env:ANDROID_HOME 'build-tools\35.0.0\apksigner.bat'
 & $zipalign '-f' 4 $unsigned.FullName $aligned
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed.' }
 
-& $apksigner sign '--ks' $secrets.keystore '--ks-key-alias' $secrets.alias '--ks-pass' ('pass:' + $secrets.storePassword) '--key-pass' ('pass:' + $secrets.keyPassword) '--out' $signed $aligned
+$password = 'pass:' + $secrets.storePassword
+& $apksigner sign '--ks' $secrets.keystore '--ks-key-alias' $secrets.alias '--ks-pass' $password '--key-pass' $password '--out' $signed $aligned
 if ($LASTEXITCODE -ne 0) { throw 'APK signing failed.' }
 
 & $apksigner verify '--verbose' '--print-certs' $signed

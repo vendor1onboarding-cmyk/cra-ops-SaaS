@@ -7,3 +7,7 @@ local.properties
 .gradle/
 app/build/
 build/
+*.idsig
+*unsigned*.apk
+app-release-final-aligned.apk
+app-release-aligned.apk
