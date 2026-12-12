@@ -1,0 +1,14 @@
+{
+  "appName": "Cash Track Pro",
+  "packageId": "com.cashtrackpro.app",
+  "host": "sruthi-cra.vercel.app",
+  "startUrl": "/",
+  "scope": "/",
+  "versionCode": 2,
+  "versionName": "1.0.0",
+  "keystoreLocation": "C:\\Users\\retha\\CashTrackProRelease\\cash-track-pro-release.keystore",
+  "signingAlias": "cashtrackpro",
+  "signedArtifact": "app-release-signed.apk",
+  "sha256CertificateFingerprint": "E7:11:6E:1B:78:67:A4:CF:C7:16:1F:8D:38:0E:90:38:61:C4:C6:3F:E2:22:8C:96:BF:66:8B:85:60:B8:AE:1E",
+  "apkSha256": "75CAFE78DF681B46F0A19C8FD9BA64EE8EDA652AA342D7092A367F9035092587"
+}

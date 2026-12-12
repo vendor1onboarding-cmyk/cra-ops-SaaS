@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.cashtrackpro.app",
+      "sha256_cert_fingerprints": [
+        "E7:11:6E:1B:78:67:A4:CF:C7:16:1F:8D:38:0E:90:38:61:C4:C6:3F:E2:22:8C:96:BF:66:8B:85:60:B8:AE:1E"
+      ]
+    }
+  }
+]
