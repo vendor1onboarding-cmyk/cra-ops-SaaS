@@ -1120,6 +1120,7 @@ CREATE TABLE "public"."travel_logs" (
     "gps_end_lat" numeric(9,6),
     "gps_end_lng" numeric(9,6),
     "status" "text" DEFAULT 'in_progress'::"text",
+    "gps_incomplete" boolean DEFAULT false NOT NULL,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "vehicle_type" "text",
     "source" "text",

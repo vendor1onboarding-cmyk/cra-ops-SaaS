@@ -12,54 +12,89 @@ export default function LocationHeartbeat() {
     if (!profile || profile.role !== "custodian") return;
 
     let cancelled = false;
-    const resumePendingTravel = () => {
-      if (navigator.onLine && document.visibilityState === "visible") {
-        void travelLogService.resumePendingActions(profile.id);
+    let timer: number | null = null;
+
+    const stopHeartbeat = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
       }
     };
 
-    window.addEventListener("online", resumePendingTravel);
-    document.addEventListener("visibilitychange", resumePendingTravel);
-    resumePendingTravel();
+    const getActiveTravel = async () => {
+      return await supabase
+        .from("travel_logs")
+        .select("assignment_id")
+        .eq("custodian_id", profile.id)
+        .eq("status", "in_progress")
+        .order("start_time", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+    };
 
-    if (!navigator.geolocation) {
-      return () => {
-        cancelled = true;
-        window.removeEventListener("online", resumePendingTravel);
-        document.removeEventListener("visibilitychange", resumePendingTravel);
-      };
-    }
+    const send = async () => {
+      if (cancelled || !navigator.onLine || document.visibilityState !== "visible" || !navigator.geolocation) return;
 
-    const send = () => {
+      const { data: active, error } = await getActiveTravel();
+      if (error) return;
+      if (!active) {
+        stopHeartbeat();
+        return;
+      }
+
       navigator.geolocation.getCurrentPosition(async ({ coords }) => {
         if (cancelled) return;
-        const { data: active } = await supabase
-          .from("travel_logs")
-          .select("assignment_id")
-          .eq("custodian_id", profile.id)
-          .eq("status", "in_progress")
-          .order("start_time", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        if (!active) return;
+        const { data: stillActive, error: activeCheckError } = await getActiveTravel();
+        if (activeCheckError) return;
+        if (!stillActive) {
+          stopHeartbeat();
+          return;
+        }
+
         await supabase.from("custodian_locations").upsert({
           custodian_id: profile.id,
           latitude: coords.latitude,
           longitude: coords.longitude,
           accuracy_meters: coords.accuracy,
-          assignment_id: active.assignment_id,
+          assignment_id: stillActive.assignment_id,
           recorded_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         });
       }, () => undefined, { enableHighAccuracy: true, maximumAge: 15_000, timeout: 10_000 });
     };
-    send();
-    const timer = window.setInterval(send, HEARTBEAT_MS);
+
+    const reconcileTracking = async () => {
+      void travelLogService.resumePendingActions(profile.id);
+      if (cancelled || !navigator.onLine || document.visibilityState !== "visible" || !navigator.geolocation) {
+        stopHeartbeat();
+        return;
+      }
+
+      const { data: active, error } = await getActiveTravel();
+      if (error) return;
+      if (!active) {
+        stopHeartbeat();
+        return;
+      }
+
+      if (timer === null) {
+        void send();
+        timer = window.setInterval(() => void send(), HEARTBEAT_MS);
+      }
+    };
+
+    window.addEventListener("online", reconcileTracking);
+    window.addEventListener("travel-log-session-changed", reconcileTracking);
+    document.addEventListener("visibilitychange", reconcileTracking);
+    void reconcileTracking();
+
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("online", resumePendingTravel);
-      document.removeEventListener("visibilitychange", resumePendingTravel);
+      stopHeartbeat();
+      window.removeEventListener("online", reconcileTracking);
+      window.removeEventListener("travel-log-session-changed", reconcileTracking);
+      document.removeEventListener("visibilitychange", reconcileTracking);
     };
   }, [profile]);
 

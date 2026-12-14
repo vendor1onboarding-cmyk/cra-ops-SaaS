@@ -69,6 +69,7 @@ export default function TravelTracking() {
 
   const [segments, setSegments] = useState<any[]>([]);
   const [activeTravel, setActiveTravel] = useState<any | null>(null);
+  const [inProgressTravels, setInProgressTravels] = useState<any[]>([]);
 
   const [odoStart, setOdoStart] = useState("");
   const [odoEnd, setOdoEnd] = useState("");
@@ -78,6 +79,8 @@ export default function TravelTracking() {
   const [info, setInfo] = useState<string | null>(null);
   const [showConfirm, setShowConfirm] = useState(false);
   const [confirmMessage, setConfirmMessage] = useState("");
+  const [showCompleteHangingConfirm, setShowCompleteHangingConfirm] = useState(false);
+  const [completingHangingTravels, setCompletingHangingTravels] = useState(false);
   
   const [playIndex, setPlayIndex] = useState<number | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
@@ -86,6 +89,33 @@ const isPlayingRef = useRef(false);
 	
   
   /* ---------------- Load ---------------- */
+
+  async function refreshTravelLogs() {
+    if (!profile) return;
+
+    const { data: logs, error: logsError } = await supabase
+      .from("travel_logs")
+      .select("*")
+      .eq("custodian_id", profile.id)
+      .order("created_at", { ascending: true });
+
+    if (logsError) {
+      setError("Unable to refresh travel history. Please retry.");
+      throw logsError;
+    }
+
+    const rows = logs || [];
+    const clean = rows.filter(
+      l => l && l.start_time && isValidCoord(Number(l.gps_start_lat)) && isValidCoord(Number(l.gps_start_lng))
+    );
+    const activeRows = rows
+      .filter(l => l?.status === "in_progress")
+      .sort((a, b) => Date.parse(b.start_time || "") - Date.parse(a.start_time || "") || Number(b.id) - Number(a.id));
+
+    setSegments(clean);
+    setInProgressTravels(activeRows);
+    setActiveTravel(activeRows[0] || null);
+  }
   
     useEffect(() => {
     if (!profile) return;
@@ -110,22 +140,7 @@ const isPlayingRef = useRef(false);
 
       setRatePerKm(rate?.rate_per_km || 0);
 
-      const { data: logs } = await supabase
-        .from("travel_logs")
-        .select("*")
-        .eq("custodian_id", profile.id)
-        .order("created_at", { ascending: true });
-
-      const clean = (logs || []).filter(
-        l =>
-          l &&
-          l.start_time &&
-          isValidCoord(l.gps_start_lat) &&
-          isValidCoord(l.gps_start_lng)
-      );
-
-      setSegments(clean);
-      setActiveTravel([...clean].reverse().find(l => l.status === "in_progress") || null);
+      await refreshTravelLogs();
     }
 
     load();
@@ -180,6 +195,7 @@ useEffect(() => {
 
       setActiveTravel(data);
       setSegments(prev => [...prev, data]);
+      setInProgressTravels(prev => [...prev, data]);
       setOdoStart("");
       setInfo("Travel started.");
       setConfirmMessage("Travel started successfully.");
@@ -215,6 +231,11 @@ useEffect(() => {
       setSegments(prev => prev.map(segment =>
         segment.id === completedTravel.id ? completedTravel : segment
       ));
+      const remainingActive = inProgressTravels.filter(segment => segment.id !== completedTravel.id);
+      setInProgressTravels(remainingActive);
+      setActiveTravel([...remainingActive].reverse().find(segment =>
+        isValidCoord(Number(segment.gps_start_lat)) && isValidCoord(Number(segment.gps_start_lng))
+      ) || null);
       setOdoEnd("");
       setInfo(`Travel completed (${Number(completedTravel.km_covered || 0).toFixed(2)} km).`);
       setConfirmMessage("Travel ended successfully.");
@@ -226,10 +247,36 @@ useEffect(() => {
     }
   }
 
+  async function completeHangingTravelLogs() {
+    if (!profile || completingHangingTravels || inProgressTravels.length === 0) return;
+
+    setCompletingHangingTravels(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const result = await travelLogService.completeHangingTravelLogs(profile.id);
+      await refreshTravelLogs();
+      if (result.failed > 0) {
+        setError(`Completed ${result.completed} of ${result.total} travel records. ${result.failed} remain active; retry after checking your connection.`);
+      } else if (result.incomplete > 0) {
+        setInfo(`Completed ${result.completed} travel records. ${result.incomplete} were closed with incomplete GPS data and are flagged for review.`);
+      } else {
+        setInfo(`Completed all ${result.completed} hanging travel records.`);
+      }
+      setShowCompleteHangingConfirm(false);
+    } catch (completionError: any) {
+      setError(completionError?.message || "Could not complete hanging travel records. Please retry.");
+    } finally {
+      setCompletingHangingTravels(false);
+    }
+  }
+
   /* ---------------- Map Data (TODAY ONLY) ---------------- */
 
   const todaySegments = segments.filter(s => isToday(s.start_time));
-  const mapCenter = activeTravel
+  const mapCenter = activeTravel &&
+    isValidCoord(Number(activeTravel.gps_start_lat)) &&
+    isValidCoord(Number(activeTravel.gps_start_lng))
     ? [activeTravel.gps_start_lat, activeTravel.gps_start_lng]
     : todaySegments.length > 0
     ? [todaySegments[0].gps_start_lat, todaySegments[0].gps_start_lng]
@@ -285,6 +332,23 @@ function stopPlayback() {
         <h2 className="text-lg font-semibold text-primary">
           Travel Tracking
         </h2>
+
+        {profile?.role === "custodian" && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4">
+            <div>
+              <p className="text-sm font-semibold text-amber-950">IN_PROGRESS travel records</p>
+              <p className="text-xs text-amber-800">{inProgressTravels.length} currently open for your account</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCompleteHangingConfirm(true)}
+              disabled={loading || completingHangingTravels || inProgressTravels.length === 0}
+              className="rounded bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Complete Hanging Travel Log ({inProgressTravels.length})
+            </button>
+          </div>
+        )}
 
         {error && (
           <div className="bg-red-50 border border-red-300 p-3 rounded text-sm">
@@ -535,6 +599,15 @@ function stopPlayback() {
         message={confirmMessage}
         confirmLabel="Done"
         onConfirm={() => setShowConfirm(false)}
+      />
+      <ConfirmationModal
+        open={showCompleteHangingConfirm}
+        title="Complete Hanging Travel Logs?"
+        message={`This will close ${inProgressTravels.length} active travel record(s). The app will use a current GPS fix when available, otherwise a previously recorded valid point, and will flag incomplete GPS data.`}
+        confirmLabel="Complete Travel Logs"
+        isLoading={completingHangingTravels}
+        onConfirm={() => void completeHangingTravelLogs()}
+        onCancel={() => setShowCompleteHangingConfirm(false)}
       />
     </AppLayout>
   );

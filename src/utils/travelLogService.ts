@@ -26,6 +26,24 @@ interface GPSCoordinates {
   lng: number;
 }
 
+export interface HangingTravelCompletionResult {
+  total: number;
+  completed: number;
+  incomplete: number;
+  failed: number;
+}
+
+function parseGPSCoordinates(lat: unknown, lng: unknown): GPSCoordinates | null {
+  if (lat === null || lat === undefined || lng === null || lng === undefined) return null;
+  const parsedLat = Number(lat);
+  const parsedLng = Number(lng);
+  if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng) ||
+      parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180) {
+    return null;
+  }
+  return { lat: parsedLat, lng: parsedLng };
+}
+
 interface TravelLogServiceOptions {
   assignmentId: number;
   custodianId: string;
@@ -57,6 +75,12 @@ interface TravelActionResult {
 class TravelLogService {
   private readonly pendingRuns = new Map<string, Promise<void>>();
   private readonly actionResults = new Map<string, TravelActionResult>();
+
+  private notifyTravelStateChanged(): void {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("travel-log-session-changed"));
+    }
+  }
 
   private readPendingActions(): PendingTravelAction[] {
     try {
@@ -92,6 +116,7 @@ class TravelLogService {
       .eq("custodian_id", custodianId)
       .eq("status", "in_progress")
       .order("start_time", { ascending: false })
+      .order("id", { ascending: false })
       .limit(1)
       .maybeSingle();
   }
@@ -377,6 +402,7 @@ class TravelLogService {
       if (!data) return null;
 
       this.setTravelContext(context);
+      this.notifyTravelStateChanged();
       console.log("[TravelLog] Travel started successfully:", data.id);
       return data.id;
     } catch (error) {
@@ -402,6 +428,7 @@ class TravelLogService {
         .eq("custodian_id", custodianId)
         .eq("status", "in_progress")
         .order("start_time", { ascending: false })
+        .order("id", { ascending: false })
         .limit(1);
       const { data: activeTravel, error: activeTravelError } = await query.maybeSingle();
 
@@ -476,6 +503,7 @@ class TravelLogService {
 
       // Clear context when travel ends
       this.setTravelContext(null);
+      this.notifyTravelStateChanged();
 
       console.log("[TravelLog] Travel ended successfully:", activeTravel.id);
       return true;
@@ -501,6 +529,7 @@ class TravelLogService {
         .eq("custodian_id", custodianId)
         .eq("status", "in_progress")
         .order("start_time", { ascending: false })
+        .order("id", { ascending: false })
         .limit(1)
         .maybeSingle();
 
@@ -564,6 +593,7 @@ class TravelLogService {
       }
 
       this.setTravelContext(null);
+      this.notifyTravelStateChanged();
 
       console.log("[TravelLog] Travel ended successfully:", activeTravel.id);
       return true;
@@ -571,6 +601,132 @@ class TravelLogService {
       console.warn("[TravelLog] End travel failed:", error);
       return false;
     }
+  }
+
+  async completeHangingTravelLogs(custodianId: string): Promise<HangingTravelCompletionResult> {
+    await this.resumePendingActions(custodianId);
+    if (this.readPendingActions().some(action => action.custodianId === custodianId)) {
+      throw new Error("Some travel checkpoints are still waiting for a network connection. Reconnect and retry before completing hanging logs.");
+    }
+
+    const { data: activeTravels, error: activeTravelsError } = await supabase
+      .from("travel_logs")
+      .select("*")
+      .eq("custodian_id", custodianId)
+      .eq("status", "in_progress")
+      .order("start_time", { ascending: true });
+
+    if (activeTravelsError) throw activeTravelsError;
+
+    const travels = activeTravels || [];
+    const result: HangingTravelCompletionResult = {
+      total: travels.length,
+      completed: 0,
+      incomplete: 0,
+      failed: 0,
+    };
+    if (travels.length === 0) return result;
+
+    const currentGPS = await this.getGPS();
+    const { data: lastLocation, error: locationError } = await supabase
+      .from("custodian_locations")
+      .select("latitude, longitude, recorded_at")
+      .eq("custodian_id", custodianId)
+      .maybeSingle();
+
+    if (locationError) {
+      console.warn("[TravelLog] Could not load the last recorded location:", locationError);
+    }
+
+    const lastRecordedGPS = parseGPSCoordinates(lastLocation?.latitude, lastLocation?.longitude);
+    const now = toUTCISOString();
+
+    for (const travel of travels) {
+      const existingEndGPS = parseGPSCoordinates(travel.gps_end_lat, travel.gps_end_lng);
+      const hasPartialEndGPS = travel.gps_end_lat != null || travel.gps_end_lng != null;
+      const startGPS = parseGPSCoordinates(travel.gps_start_lat, travel.gps_start_lng);
+      let endGPS = existingEndGPS;
+      let gpsIncomplete = Boolean(travel.gps_incomplete) || !startGPS;
+
+      if (!endGPS && !hasPartialEndGPS) {
+        const startTime = Date.parse(travel.start_time || "");
+        const locationTime = Date.parse(lastLocation?.recorded_at || "");
+        const locationAppliesToTrip = lastRecordedGPS && Number.isFinite(startTime) &&
+          Number.isFinite(locationTime) && locationTime >= startTime;
+
+        if (currentGPS) {
+          endGPS = currentGPS;
+        } else if (locationAppliesToTrip) {
+          endGPS = lastRecordedGPS;
+          gpsIncomplete = true;
+        } else if (startGPS) {
+          endGPS = startGPS;
+          gpsIncomplete = true;
+        } else {
+          gpsIncomplete = true;
+        }
+      } else if (hasPartialEndGPS && !existingEndGPS) {
+        gpsIncomplete = true;
+      }
+
+      let kmCovered = travel.km_covered == null ? null : Number(travel.km_covered);
+      if (kmCovered !== null && (!Number.isFinite(kmCovered) || kmCovered < 0)) {
+        result.failed += 1;
+        continue;
+      }
+
+      if (kmCovered === null && startGPS && endGPS) {
+        const { distance } = await calculateDistanceWithFallback(
+          startGPS.lat,
+          startGPS.lng,
+          endGPS.lat,
+          endGPS.lng
+        );
+        kmCovered = Math.max(0, distance);
+      }
+
+      const update: Record<string, unknown> = {
+        end_time: travel.end_time || now,
+        status: "completed",
+        gps_incomplete: gpsIncomplete,
+        updated_at: now,
+      };
+
+      if (endGPS && !hasPartialEndGPS) {
+        update.gps_end_lat = endGPS.lat;
+        update.gps_end_lng = endGPS.lng;
+      }
+      if (travel.km_covered == null && kmCovered !== null) {
+        update.km_covered = kmCovered;
+        if (travel.allowance_amount == null) {
+          update.allowance_amount = kmCovered * (Number(travel.rate_per_km) || 0);
+        }
+      }
+
+      const { data: completedTravel, error: completionError } = await supabase
+        .from("travel_logs")
+        .update(update)
+        .eq("id", travel.id)
+        .eq("custodian_id", custodianId)
+        .eq("status", "in_progress")
+        .select("id")
+        .maybeSingle();
+
+      if (completionError || !completedTravel) {
+        if (completionError) console.warn("[TravelLog] Failed to complete hanging travel:", completionError);
+        result.failed += 1;
+        continue;
+      }
+
+      result.completed += 1;
+      if (gpsIncomplete) result.incomplete += 1;
+    }
+
+    const { data: remainingTravels, error: remainingError } = await this.getActiveTravel(custodianId);
+    if (!remainingError && !remainingTravels) this.setTravelContext(null);
+    this.notifyTravelStateChanged();
+
+    return result;
   }
 
   /**
