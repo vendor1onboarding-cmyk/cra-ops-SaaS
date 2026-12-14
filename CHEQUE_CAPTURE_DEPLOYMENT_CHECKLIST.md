@@ -51,6 +51,11 @@
    WHERE trigger_name = 'trigger_log_cheque_status_change';
    ```
 
+3. **Allow Admin Access to Private Cheque Images**
+   - Apply `supabase/migrations/20261214120000_admin_cheque_image_access.sql` in the Supabase SQL editor or through the project's migration workflow.
+   - Keep the `issue-photos` bucket private. The policy grants admins read access only to objects under `cheque-images/`, allowing the app to create signed links.
+   - Do not enable public access for the bucket.
+
 3. **Test Trigger (Optional)**
    ```sql
    -- Insert test cheque record

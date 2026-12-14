@@ -126,7 +126,7 @@ cheque-images/130-1710002500.png
 ```
 
 ### Access
-- URL: `{SUPABASE_URL}/storage/v1/object/public/issue-photos/{path}`
+- The admin panel generates a one-hour signed URL for this private object; do not make the bucket public.
 - Admin panel generates link automatically
 - Click "📸 View Image" to open in new tab
 

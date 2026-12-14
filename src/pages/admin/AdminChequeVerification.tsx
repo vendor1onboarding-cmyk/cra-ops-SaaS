@@ -12,6 +12,8 @@ interface ChequeRecord {
   pickup_date: string;
   cheque_number: string;
   cheque_image_url: string;
+  cheque_image_signed_url?: string | null;
+  cheque_image_error?: string | null;
   cheque_status: string;
   cheque_verified: boolean;
   cheque_verified_by: string | null;
@@ -68,11 +70,26 @@ export default function AdminChequeVerification() {
         setMessage({ type: "error", text: "Failed to load cheques" });
         setCheques([]);
       } else {
-        setCheques((data as ChequeRecord[]) || []);
+        const records = (data as ChequeRecord[]) || [];
+        const recordsWithSignedImages = await Promise.all(records.map(async (cheque) => {
+          if (!cheque.cheque_image_url) return cheque;
+
+          const { data: signedImage, error: signedImageError } = await supabase.storage
+            .from("issue-photos")
+            .createSignedUrl(cheque.cheque_image_url, 60 * 60);
+
+          return {
+            ...cheque,
+            cheque_image_signed_url: signedImage?.signedUrl || null,
+            cheque_image_error: signedImageError?.message || null,
+          };
+        }));
+
+        setCheques(recordsWithSignedImages);
 
         // Extract unique banks
         const uniqueBanks = [
-          ...new Set((data as ChequeRecord[])?.map((c) => c.bank_name).filter(Boolean)),
+          ...new Set(records.map((c) => c.bank_name).filter(Boolean)),
         ];
         setBanks(uniqueBanks as string[]);
       }
@@ -380,14 +397,21 @@ export default function AdminChequeVerification() {
                 {cheque.cheque_image_url && (
                   <div className="bg-white bg-opacity-50 p-3 rounded">
                     <p className="text-xs font-semibold mb-2 opacity-75">Cheque Image</p>
-                    <a
-                      href={`${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/issue-photos/${cheque.cheque_image_url}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block text-xs text-blue-600 hover:underline font-semibold"
-                    >
-                      📸 View Image
-                    </a>
+                    {cheque.cheque_image_signed_url ? (
+                      <a
+                        href={cheque.cheque_image_signed_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block text-xs text-blue-600 hover:underline font-semibold"
+                      >
+                        📸 View Image
+                      </a>
+                    ) : (
+                      <p className="text-xs text-red-700">
+                        Unable to create a secure image link.
+                        {cheque.cheque_image_error ? ` ${cheque.cheque_image_error}` : ""}
+                      </p>
+                    )}
                   </div>
                 )}
 

@@ -156,8 +156,9 @@ cheque-images/130-1710002500.png
 ```
 
 **Access:**
-- Supabase public bucket (accessed via signed URL)
-- Admin panel generates direct link: `{SUPABASE_URL}/storage/v1/object/public/issue-photos/{path}`
+- The bucket remains private.
+- Admin panel creates a one-hour signed URL after checking the admin-only storage read policy.
+- Never construct a `/storage/v1/object/public/` URL for cheque images.
 
 ---
 
