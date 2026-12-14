@@ -54,10 +54,12 @@ export default function ATMReplenishment() {
   type AssignmentOption = {
     id: number;
     assignment_date: string;
+    status: string;
     remainingCash: number;
   };
 
   const [assignmentId, setAssignmentId] = useState<number | null>(null);
+  const [currentAssignmentId, setCurrentAssignmentId] = useState<number | null>(null);
   const [currentAssignmentDate, setCurrentAssignmentDate] = useState(today);
   const [selectedAssignmentDate, setSelectedAssignmentDate] = useState(today);
   const [assignmentOptions, setAssignmentOptions] = useState<AssignmentOption[]>([]);
@@ -237,33 +239,37 @@ export default function ATMReplenishment() {
     async function loadAssignments() {
       const { data: currentAssignment } = await supabase
         .from("assignments")
-        .select("id, assignment_date")
+        .select("id, assignment_date, status")
         .eq("custodian_id", profile.id)
         .eq("assignment_date", today)
+        .eq("status", "open")
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
 
-      if (currentAssignment?.assignment_date) {
-        setCurrentAssignmentDate(currentAssignment.assignment_date);
-        setSelectedAssignmentDate(currentAssignment.assignment_date);
-      }
+      setCurrentAssignmentId(currentAssignment?.id ?? null);
+      setCurrentAssignmentDate(currentAssignment?.assignment_date || today);
+      setSelectedAssignmentDate(currentAssignment?.assignment_date || today);
 
       const { data: assignments } = await supabase
         .from("assignments")
-        .select("id, assignment_date")
+        .select("id, assignment_date, status")
         .eq("custodian_id", profile.id)
+        .in("status", ["open", "submitted"])
         .order("assignment_date", { ascending: false })
         .limit(45);
 
       const rows = assignments || [];
+      if (currentAssignment && !rows.some((row: any) => row.id === currentAssignment.id)) {
+        rows.unshift(currentAssignment);
+      }
 
       if (rows.length === 0) {
         setAssignmentId(null);
         setSites([]);
         setAssignmentOptions([]);
         setSelectedAssignmentRemainingCash(0);
-        setAssignmentNotice("No assignments found.");
+        setAssignmentNotice("No open assignment is available for today.");
         return;
       }
 
@@ -279,24 +285,28 @@ export default function ATMReplenishment() {
       setAssignmentOptions(options);
 
       const currentOption = options.find(
-        (row) => row.assignment_date === currentAssignment?.assignment_date
+        (row) => row.id === currentAssignment?.id
       );
 
-      const fallbackOption =
-        currentOption ||
-        options.find((row) => row.remainingCash > 0) ||
-        options[0];
+      if (!currentOption) {
+        setAssignmentId(null);
+        setSites([]);
+        setSelectedAssignmentDate(today);
+        setSelectedAssignmentRemainingCash(0);
+        setAssignmentNotice("No open assignment is available for today. Select a historical date only for an intentional backdated load.");
+        return;
+      }
 
-      setSelectedAssignmentDate(fallbackOption.assignment_date);
-      setSelectedAssignmentRemainingCash(fallbackOption.remainingCash);
+      setSelectedAssignmentDate(currentOption.assignment_date);
+      setSelectedAssignmentRemainingCash(currentOption.remainingCash);
 
-      if (fallbackOption.remainingCash <= 0) {
+      if (currentOption.remainingCash <= 0) {
         setAssignmentNotice("No remaining cash available for this assignment.");
       } else {
         setAssignmentNotice(null);
       }
 
-      await loadAssignmentContext(fallbackOption.id);
+      await loadAssignmentContext(currentOption.id);
     }
 
     loadAssignments();
@@ -307,7 +317,18 @@ export default function ATMReplenishment() {
     setSelectedAssignmentDate(date);
     setError(null);
 
-    const selected = assignmentOptions.find((row) => row.assignment_date === date);
+    const dateMatches = assignmentOptions.filter((row) => row.assignment_date === date);
+    if (date !== currentAssignmentDate && dateMatches.length > 1) {
+      setAssignmentId(null);
+      setSites([]);
+      setSelectedAssignmentRemainingCash(0);
+      setAssignmentNotice("Multiple eligible assignments match this date. Ask an administrator to confirm the correct assignment before loading cash.");
+      return;
+    }
+
+    const selected = date === currentAssignmentDate
+      ? assignmentOptions.find((row) => row.id === currentAssignmentId)
+      : dateMatches[0];
 
     if (!selected) {
       setAssignmentNotice("No assignment found for selected date.");
@@ -930,7 +951,50 @@ export default function ATMReplenishment() {
       return;
     }
 
-    if (selectedAssignmentRemainingCash <= 0) {
+    const { data: selectedAssignment, error: assignmentError } = await supabase
+      .from("assignments")
+      .select("id, assignment_date, status")
+      .eq("id", assignmentId)
+      .eq("custodian_id", profile!.id)
+      .maybeSingle();
+
+    if (assignmentError || !selectedAssignment ||
+        selectedAssignment.assignment_date !== selectedAssignmentDate ||
+      selectedAssignment.assignment_date > today ||
+      !["open", "submitted"].includes(selectedAssignment.status)) {
+      setError("The selected assignment is no longer valid. Reload assignments and try again.");
+      setSaving(false);
+      return;
+    }
+
+    if (selectedAssignmentDate === currentAssignmentDate) {
+      const { data: latestOpenAssignment, error: currentAssignmentError } = await supabase
+        .from("assignments")
+        .select("id")
+        .eq("custodian_id", profile!.id)
+        .eq("assignment_date", today)
+        .eq("status", "open")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (currentAssignmentError || !latestOpenAssignment ||
+          latestOpenAssignment.id !== assignmentId || selectedAssignment.status !== "open") {
+        setError("The current open assignment changed. Reload assignments before saving this ATM load.");
+        setSaving(false);
+        return;
+      }
+    }
+
+    const freshRemainingCash = await getRemainingCashForAssignment(assignmentId);
+    setSelectedAssignmentRemainingCash(freshRemainingCash);
+    if (freshRemainingCash < sumDenomsAmount(denoms)) {
+      setError("The selected assignment no longer has enough cash for this ATM load.");
+      setSaving(false);
+      return;
+    }
+
+    if (freshRemainingCash <= 0) {
       setError("No remaining cash available for this assignment.");
       setSaving(false);
       return;
@@ -956,6 +1020,28 @@ export default function ATMReplenishment() {
 
     if (gpsStatus !== "verified" && !photo) {
       setError("ATM photo required due to GPS mismatch");
+      setSaving(false);
+      return;
+    }
+
+    const { data: existingLoad, error: duplicateCheckError } = await supabase
+      .from("atm_replenishments")
+      .select("id")
+      .eq("assignment_id", assignmentId)
+      .eq("site_id", siteId)
+      .eq("time_in", timeIn)
+      .limit(1)
+      .maybeSingle();
+
+    if (duplicateCheckError) {
+      setError("Unable to verify whether this ATM load was already saved. Please retry.");
+      setSaving(false);
+      return;
+    }
+
+    if (existingLoad) {
+      setError("This ATM load is already saved for the selected assignment and time.");
+      setSubmitLocked(true);
       setSaving(false);
       return;
     }
