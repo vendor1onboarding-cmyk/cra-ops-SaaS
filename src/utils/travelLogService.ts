@@ -19,6 +19,7 @@ export enum TravelContext {
 }
 
 const CONTEXT_STORAGE_KEY = "sruthi_travel_context";
+const PENDING_ACTIONS_KEY = "sruthi_travel_pending_actions";
 
 interface GPSCoordinates {
   lat: number;
@@ -32,10 +33,211 @@ interface TravelLogServiceOptions {
   ratePerKm?: number;
   odometerStart?: string;
   odometerEnd?: string;
+  startTime?: string;
   context?: TravelContext; // Who initiated this travel
+  gps?: GPSCoordinates;
+}
+
+interface PendingTravelAction {
+  id: string;
+  kind: "checkpoint" | "end-of-day";
+  createdAt: string;
+  assignmentId: number;
+  custodianId: string;
+  vehicleType?: string;
+  context?: TravelContext;
+  gps?: GPSCoordinates;
+}
+
+interface TravelActionResult {
+  success: boolean;
+  travelId: number | null;
 }
 
 class TravelLogService {
+  private readonly pendingRuns = new Map<string, Promise<void>>();
+  private readonly actionResults = new Map<string, TravelActionResult>();
+
+  private readPendingActions(): PendingTravelAction[] {
+    try {
+      const stored = localStorage.getItem(PENDING_ACTIONS_KEY);
+      const parsed = stored ? JSON.parse(stored) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (error) {
+      console.warn("[TravelLog] Failed to read pending actions:", error);
+      return [];
+    }
+  }
+
+  private writePendingActions(actions: PendingTravelAction[]): boolean {
+    try {
+      localStorage.setItem(PENDING_ACTIONS_KEY, JSON.stringify(actions));
+      return true;
+    } catch (error) {
+      console.warn("[TravelLog] Failed to persist pending actions:", error);
+      return false;
+    }
+  }
+
+  private createActionId(): string {
+    return typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
+  private async getActiveTravel(custodianId: string) {
+    return await supabase
+      .from("travel_logs")
+      .select("id, assignment_id, start_time, gps_start_lat, gps_start_lng")
+      .eq("custodian_id", custodianId)
+      .eq("status", "in_progress")
+      .order("start_time", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+  }
+
+  private async executePendingAction(action: PendingTravelAction): Promise<TravelActionResult> {
+    const { data: activeTravel, error: activeError } = await this.getActiveTravel(action.custodianId);
+    if (activeError) {
+      console.warn("[TravelLog] Could not verify active travel before retry:", activeError);
+      return { success: false, travelId: null };
+    }
+
+    if (action.kind === "end-of-day") {
+      if (!activeTravel) return { success: true, travelId: null };
+
+      let { data: firstTravel, error: firstTravelError } = await supabase
+        .from("travel_logs")
+        .select("gps_start_lat, gps_start_lng")
+        .eq("assignment_id", action.assignmentId)
+        .eq("custodian_id", action.custodianId)
+        .order("start_time", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (!firstTravel && !firstTravelError && activeTravel.assignment_id !== action.assignmentId) {
+        const fallback = await supabase
+          .from("travel_logs")
+          .select("gps_start_lat, gps_start_lng")
+          .eq("assignment_id", activeTravel.assignment_id)
+          .eq("custodian_id", action.custodianId)
+          .order("start_time", { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        firstTravel = fallback.data;
+        firstTravelError = fallback.error;
+      }
+
+      if (firstTravelError || !firstTravel ||
+          typeof firstTravel.gps_start_lat !== "number" ||
+          typeof firstTravel.gps_start_lng !== "number") {
+        if (firstTravelError) console.warn("[TravelLog] Failed to load start-of-day GPS:", firstTravelError);
+        return { success: false, travelId: null };
+      }
+
+      return {
+        success: await this.endTravelAtCoordinates(
+          action.custodianId,
+          { lat: firstTravel.gps_start_lat, lng: firstTravel.gps_start_lng },
+          { allowZeroDistance: true, endTime: action.createdAt }
+        ),
+        travelId: null,
+      };
+    }
+
+    if (activeTravel) {
+      const activeStart = Date.parse(activeTravel.start_time);
+      const actionTime = Date.parse(action.createdAt);
+      if (activeTravel.assignment_id === action.assignmentId &&
+          Number.isFinite(activeStart) && activeStart === actionTime) {
+        return { success: true, travelId: activeTravel.id };
+      }
+
+      if (action.gps && typeof activeTravel.gps_start_lat === "number" &&
+          typeof activeTravel.gps_start_lng === "number") {
+        const lat1 = activeTravel.gps_start_lat * Math.PI / 180;
+        const lat2 = action.gps.lat * Math.PI / 180;
+        const dLat = lat2 - lat1;
+        const dLng = (action.gps.lng - activeTravel.gps_start_lng) * Math.PI / 180;
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+        const straightLineKm = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        if (straightLineKm < 0.05) return { success: true, travelId: activeTravel.id };
+      }
+
+      const travelId = await this.endAndStartTravel(action.custodianId, {
+        assignmentId: action.assignmentId,
+        custodianId: action.custodianId,
+        vehicleType: action.vehicleType,
+        context: action.context,
+        gps: action.gps,
+        startTime: action.createdAt,
+      });
+      return { success: travelId !== null, travelId };
+    }
+
+    const travelId = await this.startTravel({
+      assignmentId: action.assignmentId,
+      custodianId: action.custodianId,
+      vehicleType: action.vehicleType,
+      context: action.context,
+      gps: action.gps,
+      startTime: action.createdAt,
+    });
+    return { success: travelId !== null, travelId };
+  }
+
+  private async drainPendingActions(custodianId: string): Promise<void> {
+    while (true) {
+      const pending = this.readPendingActions().find(action => action.custodianId === custodianId);
+      if (!pending) return;
+
+      const result = await this.executePendingAction(pending);
+      if (!result.success) return;
+
+      this.actionResults.set(pending.id, result);
+      const remaining = this.readPendingActions().filter(action => action.id !== pending.id);
+      if (!this.writePendingActions(remaining)) return;
+    }
+  }
+
+  async resumePendingActions(custodianId: string): Promise<void> {
+    const existingRun = this.pendingRuns.get(custodianId);
+    if (existingRun) return existingRun;
+
+    const run = this.drainPendingActions(custodianId);
+    this.pendingRuns.set(custodianId, run);
+    try {
+      await run;
+    } finally {
+      this.pendingRuns.delete(custodianId);
+    }
+  }
+
+  private async enqueueAndProcess(action: PendingTravelAction): Promise<TravelActionResult> {
+    const pending = this.readPendingActions();
+    if (!this.writePendingActions([...pending, action])) {
+      return this.executePendingAction(action);
+    }
+
+    if (action.kind === "checkpoint" && !action.gps) {
+      action.gps = await this.getGPS() || undefined;
+      if (action.gps) {
+        const withLocation = this.readPendingActions().map(item =>
+          item.id === action.id ? action : item
+        );
+        this.writePendingActions(withLocation);
+      }
+    }
+
+    await this.resumePendingActions(action.custodianId);
+    if (this.readPendingActions().some(item => item.id === action.id)) {
+      await this.resumePendingActions(action.custodianId);
+    }
+    const result = this.actionResults.get(action.id) || { success: false, travelId: null };
+    this.actionResults.delete(action.id);
+    return result;
+  }
+
   /**
    * Get the current travel context (ATM vs MANUAL)
    */
@@ -69,16 +271,15 @@ class TravelLogService {
    */
   async hasActiveTravel(custodianId: string, _assignmentId?: number): Promise<boolean> {
     try {
-      const { data } = await supabase
-        .from("travel_logs")
-        .select("id")
-        .eq("custodian_id", custodianId)
-        .eq("status", "in_progress")
-        .maybeSingle();
+      const { data, error } = await this.getActiveTravel(custodianId);
+      if (error) {
+        console.warn("[TravelLog] Failed to check active travel:", error);
+        return true;
+      }
       return !!data;
     } catch (error) {
       console.warn("[TravelLog] Failed to check active travel:", error);
-      return false; // Assume no active travel on error (safe default)
+      return true;
     }
   }
 
@@ -141,11 +342,8 @@ class TravelLogService {
         return null;
       }
 
-      // Set context for this travel session
-      this.setTravelContext(context);
-
       // Get GPS (best-effort)
-      const gps = await this.getGPS();
+      const gps = options.gps || await this.getGPS();
       if (!gps) {
         console.warn("[TravelLog] Cannot start travel without GPS");
         return null;
@@ -161,7 +359,7 @@ class TravelLogService {
         .insert({
           assignment_id: assignmentId,
           custodian_id: custodianId,
-          start_time: nowUTC,
+          start_time: options.startTime || nowUTC,
           gps_start_lat: gps.lat,
           gps_start_lng: gps.lng,
           odometer_start: odometerStart || null,
@@ -176,7 +374,9 @@ class TravelLogService {
         console.warn("[TravelLog] Failed to insert travel start:", error);
         return null;
       }
+      if (!data) return null;
 
+      this.setTravelContext(context);
       console.log("[TravelLog] Travel started successfully:", data.id);
       return data.id;
     } catch (error) {
@@ -192,7 +392,7 @@ class TravelLogService {
   async endTravel(
     custodianId: string,
     assignmentId?: number,
-    options?: { odometerEnd?: string }
+    options?: { odometerEnd?: string; endGps?: GPSCoordinates; endTime?: string }
   ): Promise<boolean> {
     try {
       // Find the custodian's active travel session. Travel chains may cross assignments.
@@ -203,7 +403,12 @@ class TravelLogService {
         .eq("status", "in_progress")
         .order("start_time", { ascending: false })
         .limit(1);
-      const { data: activeTravel } = await query.maybeSingle();
+      const { data: activeTravel, error: activeTravelError } = await query.maybeSingle();
+
+      if (activeTravelError) {
+        console.warn("[TravelLog] Failed to load active travel:", activeTravelError);
+        return false;
+      }
 
       if (!activeTravel) {
         console.warn("[TravelLog] No active travel to end");
@@ -211,7 +416,7 @@ class TravelLogService {
       }
 
       // Get GPS for end location (best-effort)
-      const gpsEnd = await this.getGPS();
+      const gpsEnd = options?.endGps || await this.getGPS();
       if (!gpsEnd) {
         console.warn("[TravelLog] Cannot end travel without GPS");
         return false;
@@ -249,10 +454,10 @@ class TravelLogService {
       const allowance = finalKm * (activeTravel.rate_per_km || 0);
       const nowUTC = new Date().toISOString();
 
-      const { error } = await supabase
+      const { data: updatedTravel, error } = await supabase
         .from("travel_logs")
         .update({
-          end_time: nowUTC,
+          end_time: options?.endTime || nowUTC,
           gps_end_lat: gpsEnd.lat,
           gps_end_lng: gpsEnd.lng,
           odometer_end: options?.odometerEnd || null,
@@ -260,9 +465,11 @@ class TravelLogService {
           allowance_amount: allowance,
           status: "completed",
         })
-        .eq("id", activeTravel.id);
+        .eq("id", activeTravel.id)
+        .select("id")
+        .single();
 
-      if (error) {
+      if (error || !updatedTravel) {
         console.warn("[TravelLog] Failed to update travel end:", error);
         return false;
       }
@@ -285,10 +492,10 @@ class TravelLogService {
   async endTravelAtCoordinates(
     custodianId: string,
     endGps: GPSCoordinates,
-    options?: { odometerEnd?: string; allowZeroDistance?: boolean }
+    options?: { odometerEnd?: string; allowZeroDistance?: boolean; endTime?: string }
   ): Promise<boolean> {
     try {
-      const { data: activeTravel } = await supabase
+      const { data: activeTravel, error: activeTravelError } = await supabase
         .from("travel_logs")
         .select("*")
         .eq("custodian_id", custodianId)
@@ -296,6 +503,11 @@ class TravelLogService {
         .order("start_time", { ascending: false })
         .limit(1)
         .maybeSingle();
+
+      if (activeTravelError) {
+        console.warn("[TravelLog] Failed to load active travel:", activeTravelError);
+        return false;
+      }
 
       if (!activeTravel) {
         console.warn("[TravelLog] No active travel to end");
@@ -331,10 +543,10 @@ class TravelLogService {
       const allowance = Math.max(0, finalKm) * (activeTravel.rate_per_km || 0);
       const nowUTC = toUTCISOString();
 
-      const { error } = await supabase
+      const { data: updatedTravel, error } = await supabase
         .from("travel_logs")
         .update({
-          end_time: nowUTC,
+          end_time: options?.endTime || nowUTC,
           gps_end_lat: endGps.lat,
           gps_end_lng: endGps.lng,
           odometer_end: options?.odometerEnd || null,
@@ -342,9 +554,11 @@ class TravelLogService {
           allowance_amount: allowance,
           status: "completed",
         })
-        .eq("id", activeTravel.id);
+        .eq("id", activeTravel.id)
+        .select("id")
+        .single();
 
-      if (error) {
+      if (error || !updatedTravel) {
         console.warn("[TravelLog] Failed to update travel end:", error);
         return false;
       }
@@ -368,32 +582,14 @@ class TravelLogService {
     custodianId: string
   ): Promise<boolean> {
     try {
-      const { data: firstTravel } = await supabase
-        .from("travel_logs")
-        .select("gps_start_lat, gps_start_lng")
-        .eq("assignment_id", assignmentId)
-        .eq("custodian_id", custodianId)
-        .order("start_time", { ascending: true })
-        .limit(1)
-        .maybeSingle();
-
-      if (
-        !firstTravel ||
-        typeof firstTravel.gps_start_lat !== "number" ||
-        typeof firstTravel.gps_start_lng !== "number"
-      ) {
-        console.warn("[TravelLog] Start-of-day GPS not available");
-        return false;
-      }
-
-      return await this.endTravelAtCoordinates(
+      const result = await this.enqueueAndProcess({
+        id: this.createActionId(),
+        kind: "end-of-day",
+        createdAt: toUTCISOString(),
+        assignmentId,
         custodianId,
-        {
-          lat: firstTravel.gps_start_lat,
-          lng: firstTravel.gps_start_lng,
-        },
-        { allowZeroDistance: true }
-      );
+      });
+      return result.success;
     } catch (error) {
       console.warn("[TravelLog] End travel to start-of-day failed:", error);
       return false;
@@ -435,7 +631,11 @@ class TravelLogService {
       // Preserve current context before ending
       const currentContext = this.getTravelContext();
       // Close the custodian's current segment before starting the next one.
-      const ended = await this.endTravel(custodianId, newTravelOptions.assignmentId);
+      const ended = await this.endTravel(custodianId, newTravelOptions.assignmentId, {
+        odometerEnd: newTravelOptions.odometerEnd,
+        endGps: newTravelOptions.gps,
+        endTime: newTravelOptions.startTime,
+      });
       if (!ended) {
         console.warn("[TravelLog] Previous travel could not be closed; skipping new segment");
         return null;
@@ -461,11 +661,18 @@ class TravelLogService {
     options: TravelLogServiceOptions
   ): Promise<number | null> {
     try {
-      const hasActive = await this.hasActiveTravel(options.custodianId);
-      if (!hasActive) {
-        return await this.startTravel(options);
-      }
-      return await this.endAndStartTravel(options.custodianId, options);
+      const action: PendingTravelAction = {
+        id: this.createActionId(),
+        kind: "checkpoint",
+        createdAt: toUTCISOString(),
+        assignmentId: options.assignmentId,
+        custodianId: options.custodianId,
+        vehicleType: options.vehicleType,
+        context: options.context,
+        gps: options.gps,
+      };
+      const result = await this.enqueueAndProcess(action);
+      return result.travelId;
     } catch (error) {
       console.warn("[TravelLog] Trigger checkpoint failed:", error);
       return null;

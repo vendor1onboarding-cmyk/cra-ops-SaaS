@@ -13,7 +13,7 @@ import {
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { formatIST, isTodayIST } from "../utils/time";
-import { calculateDistanceWithFallback } from "../utils/roadDistance";
+import { travelLogService, TravelContext } from "../utils/travelLogService";
 import "leaflet-polylinedecorator";
 
 
@@ -42,16 +42,6 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number) {
       Math.cos((lat2 * Math.PI) / 180) *
       Math.sin(dLon / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function getGPS(): Promise<{ lat: number; lng: number }> {
-  return new Promise((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(
-      p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }),
-      () => reject(new Error("Unable to acquire GPS location")),
-      { enableHighAccuracy: true, timeout: 15000 }
-    );
-  });
 }
 
 /* ---------------- Arrow Map ---------------- */
@@ -135,7 +125,7 @@ const isPlayingRef = useRef(false);
       );
 
       setSegments(clean);
-      setActiveTravel(clean.find(l => l.status === "in_progress") || null);
+      setActiveTravel([...clean].reverse().find(l => l.status === "in_progress") || null);
     }
 
     load();
@@ -171,24 +161,22 @@ useEffect(() => {
     setError(null);
 
     try {
-      const gps = await getGPS();
-      const nowUTC = new Date().toISOString();
+      const id = await travelLogService.startTravel({
+        assignmentId,
+        custodianId: profile!.id,
+        vehicleType,
+        ratePerKm,
+        odometerStart: odoStart || undefined,
+        context: TravelContext.MANUAL,
+      });
+      if (id === null) throw new Error("Could not start travel. Check GPS permission and connection, then retry.");
 
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("travel_logs")
-        .insert({
-          assignment_id: assignmentId,
-          custodian_id: profile!.id,
-          start_time: nowUTC,
-          gps_start_lat: gps.lat,
-          gps_start_lng: gps.lng,
-          odometer_start: odoStart || null,
-          status: "in_progress",
-          vehicle_type: vehicleType,
-          rate_per_km: ratePerKm,
-        })
-        .select()
+        .select("*")
+        .eq("id", id)
         .single();
+      if (error || !data) throw error || new Error("Travel started but could not be loaded.");
 
       setActiveTravel(data);
       setSegments(prev => [...prev, data]);
@@ -211,46 +199,24 @@ useEffect(() => {
     setError(null);
 
     try {
-      const gpsEnd = await getGPS();
-      
-      // Use road-based distance calculation with fallback to air distance
-      const { distance: km, method } = await calculateDistanceWithFallback(
-        activeTravel.gps_start_lat,
-        activeTravel.gps_start_lng,
-        gpsEnd.lat,
-        gpsEnd.lng
-      );
+      const ended = await travelLogService.endTravel(profile!.id, assignmentId || undefined, {
+        odometerEnd: odoEnd || undefined,
+      });
+      if (!ended) throw new Error("Could not end travel. Check GPS permission, distance, and connection, then retry.");
 
-      console.log(`[TravelTracking] Distance: ${km.toFixed(2)} km (method: ${method})`);
-
-      // Fallback to odometer if distance is too small
-      let finalKm = km;
-      if (km < 0.05 && odoStart && odoEnd) {
-        finalKm = Number(odoEnd) - Number(odoStart);
-        console.log(`[TravelTracking] Using odometer: ${finalKm.toFixed(2)} km`);
-      }
-
-      if (finalKm < 0.05) throw new Error("Distance too small");
-
-      const allowance = finalKm * ratePerKm;
-      const nowUTC = new Date().toISOString();
-
-      await supabase
+      const { data: completedTravel, error } = await supabase
         .from("travel_logs")
-        .update({
-          end_time: nowUTC,
-          gps_end_lat: gpsEnd.lat,
-          gps_end_lng: gpsEnd.lng,
-          odometer_end: odoEnd || null,
-          km_covered: finalKm,
-          allowance_amount: allowance,
-          status: "completed",
-        })
-        .eq("id", activeTravel.id);
+        .select("*")
+        .eq("id", activeTravel.id)
+        .single();
+      if (error || !completedTravel) throw error || new Error("Travel ended but could not be loaded.");
 
       setActiveTravel(null);
+      setSegments(prev => prev.map(segment =>
+        segment.id === completedTravel.id ? completedTravel : segment
+      ));
       setOdoEnd("");
-      setInfo(`Travel completed (${finalKm.toFixed(2)} km, ${method} distance).`);
+      setInfo(`Travel completed (${Number(completedTravel.km_covered || 0).toFixed(2)} km).`);
       setConfirmMessage("Travel ended successfully.");
       setShowConfirm(true);
     } catch (e: any) {

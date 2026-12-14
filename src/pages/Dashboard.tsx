@@ -34,6 +34,28 @@ function extractInternalSourcesFromMetadata(pickup: any) {
   }));
 }
 
+function getAtmWithdrawnDenoms(pickups: any[]) {
+  const withdrawn = emptyDenomMap();
+  pickups.forEach((pickup) => {
+    if (pickup.pickup_source === "ATM_INTERNAL") {
+      DENOMS.forEach((denom) => {
+        withdrawn[denom] += Number(pickup[`denom_${denom}`]) || 0;
+      });
+    }
+
+    extractInternalSourcesFromMetadata(pickup).forEach((source: any) => {
+      DENOMS.forEach((denom) => {
+        withdrawn[denom] += Number(source.denominations?.[`denom_${denom}`]) || 0;
+      });
+    });
+  });
+  return withdrawn;
+}
+
+function denominationTotal(counts: Record<number, number>) {
+  return DENOMS.reduce((sum, denom) => sum + counts[denom] * denom, 0);
+}
+
 export default function Dashboard() {
   const { profile } = useAuth();
   const [loading, setLoading] = useState(true);
@@ -51,6 +73,7 @@ export default function Dashboard() {
 
   const [cashUtil, setCashUtil] = useState<any>(null);
   const [denomSummary, setDenomSummary] = useState<any>(null);
+  const [atmWithdrawnTotal, setAtmWithdrawnTotal] = useState(0);
   const [loadedBySite, setLoadedBySite] = useState<any[]>([]);
   const [kpiOpen, setKpiOpen] = useState(true);
   const [exchangeCount, setExchangeCount] = useState(0);
@@ -321,6 +344,7 @@ loadTravelKPI();
     }, 0);
 
     const internalPickedTotal = internalPickedRows + internalPickedMeta;
+    setAtmWithdrawnTotal(denominationTotal(getAtmWithdrawnDenoms(pickups)));
 
     // ── Chronological denomination matching ──
     // Build timeline of pickup + load events sorted by time
@@ -407,6 +431,7 @@ loadTravelKPI();
     const picked: Record<number, number> = emptyDenomMap();
     const loaded: Record<number, number> = emptyDenomMap();
     const inHand: Record<number, number> = emptyDenomMap();
+    const atmWithdrawn = getAtmWithdrawnDenoms(pickups);
     const exchangeNet: Record<number, number> = emptyDenomMap();
 
     (exchanges || []).forEach((row: any) => {
@@ -439,7 +464,7 @@ loadTravelKPI();
       inHand[d] = picked[d] - loaded[d] + exchangeNet[d];
     });
 
-    setDenomSummary({ picked, loaded, inHand });
+    setDenomSummary({ picked, loaded, inHand, atmWithdrawn });
   }
 
   function computeLoadedBySite(routeSites: any[], loads: any[], plans: any[]) {
@@ -683,6 +708,7 @@ loadTravelKPI();
             {kpiOpen && cashUtil && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4">
                 <Stat label="Picked" value={`₹${cashUtil.picked}`} />
+                <Stat label="ATM Withdrawn" value={`₹${atmWithdrawnTotal.toLocaleString("en-IN")}`} />
                 <Stat label="Loaded" value={`₹${cashUtil.loaded}`} />
                 <Stat
                   label="In Hand"
@@ -940,6 +966,7 @@ loadTravelKPI();
                     <tr>
                       <th className="border p-2">Denom</th>
                       <th className="border p-2 text-right">Picked</th>
+                      <th className="border p-2 text-right">ATM Withdrawn</th>
                       <th className="border p-2 text-right">Loaded</th>
                       <th className="border p-2 text-right">In Hand</th>
                     </tr>
@@ -950,6 +977,9 @@ loadTravelKPI();
                         <td className="border p-2 font-medium">₹{d}</td>
                         <td className="border p-2 text-right">
                           {denomSummary.picked[d]} / ₹{denomValue(denomSummary.picked[d], d)}
+                        </td>
+                        <td className="border p-2 text-right">
+                          {denomSummary.atmWithdrawn[d]} / ₹{denomValue(denomSummary.atmWithdrawn[d], d)}
                         </td>
                         <td className="border p-2 text-right">
                           {denomSummary.loaded[d]} / ₹{denomValue(denomSummary.loaded[d], d)}
@@ -969,6 +999,7 @@ loadTravelKPI();
                   <div key={d} className="border rounded p-3 text-sm">
                     <div className="font-semibold mb-1">₹{d}</div>
                     <div>Picked: {denomSummary.picked[d]} (₹{denomValue(denomSummary.picked[d], d)})</div>
+                    <div>ATM Withdrawn: {denomSummary.atmWithdrawn[d]} (₹{denomValue(denomSummary.atmWithdrawn[d], d)})</div>
                     <div>Loaded: {denomSummary.loaded[d]} (₹{denomValue(denomSummary.loaded[d], d)})</div>
                     <div className="font-semibold">
                       In Hand: {denomSummary.inHand[d]} (₹{denomValue(denomSummary.inHand[d], d)})

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { supabase } from "../api/supabaseClient";
 import { useAuth } from "../context/AuthContext";
+import { travelLogService } from "../utils/travelLogService";
 
 const HEARTBEAT_MS = 60_000;
 
@@ -8,9 +9,27 @@ export default function LocationHeartbeat() {
   const { profile } = useAuth();
 
   useEffect(() => {
-    if (!profile || profile.role !== "custodian" || !navigator.geolocation) return;
+    if (!profile || profile.role !== "custodian") return;
 
     let cancelled = false;
+    const resumePendingTravel = () => {
+      if (navigator.onLine && document.visibilityState === "visible") {
+        void travelLogService.resumePendingActions(profile.id);
+      }
+    };
+
+    window.addEventListener("online", resumePendingTravel);
+    document.addEventListener("visibilitychange", resumePendingTravel);
+    resumePendingTravel();
+
+    if (!navigator.geolocation) {
+      return () => {
+        cancelled = true;
+        window.removeEventListener("online", resumePendingTravel);
+        document.removeEventListener("visibilitychange", resumePendingTravel);
+      };
+    }
+
     const send = () => {
       navigator.geolocation.getCurrentPosition(async ({ coords }) => {
         if (cancelled) return;
@@ -36,7 +55,12 @@ export default function LocationHeartbeat() {
     };
     send();
     const timer = window.setInterval(send, HEARTBEAT_MS);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", resumePendingTravel);
+      document.removeEventListener("visibilitychange", resumePendingTravel);
+    };
   }, [profile]);
 
   return null;
